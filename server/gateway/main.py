@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import time
 import uuid
@@ -12,7 +13,8 @@ from pydantic import BaseModel, Field
 import skills
 from skills.pack_store import delete_custom_skillpack, upsert_custom_skillpack
 
-app = FastAPI(title="MobileAgent Gateway (Ollama)")
+app = FastAPI(title="MobileAgent Gateway")
+logger = logging.getLogger("uvicorn.error")
 
 
 class CreateTaskRequest(BaseModel):
@@ -93,17 +95,14 @@ def _validate_structured(obj: Any) -> Dict[str, Any]:
     return obj
 
 
-async def _ollama_generate_structured(instruction: str, context: Dict[str, Any]) -> Dict[str, Any]:
+async def _ollama_generate(messages: List[Dict[str, str]]) -> str:
     ollama_base_url = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
     model = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b")
-
-    skill_name = (context.get("capabilities") or {}).get("skill")
-    skill = skills.get_skill(skill_name or "general_v1")
 
     payload = {
         "model": model,
         "stream": False,
-        "messages": skill.build_messages(instruction=instruction, context=context),
+        "messages": messages,
         "options": {
             "temperature": 0.2,
         },
@@ -114,28 +113,74 @@ async def _ollama_generate_structured(instruction: str, context: Dict[str, Any])
         r.raise_for_status()
         data = r.json()
 
-    content = (
+    return (
         (data.get("message") or {}).get("content")
         or data.get("response")
         or ""
     )
 
+
+async def _vertex_generate(messages: List[Dict[str, str]]) -> str:
+    from google import genai
+    from google.genai import types
+
+    model = os.environ["VERTEX_MODEL"]
+    client = genai.Client(
+        vertexai=True,
+        project=os.environ["GOOGLE_CLOUD_PROJECT"],
+        location=os.environ["GOOGLE_CLOUD_LOCATION"],
+        http_options=types.HttpOptions(api_version="v1", timeout=60_000),
+    )
+    async with client.aio as async_client:
+        response = await async_client.models.generate_content(
+            model=model,
+            contents=messages[1]["content"],
+            config=types.GenerateContentConfig(
+                system_instruction=messages[0]["content"],
+                response_mime_type="application/json",
+                temperature=0.2,
+            ),
+        )
+    if not response.text:
+        raise ValueError("Model returned no text")
+    return response.text
+
+
+async def _generate_structured(
+    provider: str, instruction: str, context: Dict[str, Any]
+) -> Dict[str, Any]:
+    skill_name = (context.get("capabilities") or {}).get("skill")
+    skill = skills.get_skill(skill_name or "general_v1")
+
+    messages = skill.build_messages(instruction=instruction, context=context)
+    if provider == "ollama":
+        content = await _ollama_generate(messages)
+    elif provider == "vertex":
+        content = await _vertex_generate(messages)
+    else:
+        raise ValueError("Unknown model provider")
+
     try:
         parsed = json.loads(content)
         return _validate_structured(parsed)
-    except Exception:
+    except ValueError:
+        if provider == "vertex":
+            raise
         return _structured_fallback(content.strip() or "(empty)")
 
 
 async def _run_task(task_id: str) -> None:
     task = _tasks[task_id]
+    provider = os.environ.get("MODEL_PROVIDER", "ollama")
+    started = time.monotonic()
 
     task.update({"status": "RUNNING", "stage": "LLM", "progress": 0.2, "updated_at": _now()})
 
     try:
         ctx = dict(task.get("context") or {})
         ctx["capabilities"] = task.get("capabilities") or {}
-        structured = await _ollama_generate_structured(
+        structured = await _generate_structured(
+            provider=provider,
             instruction=task.get("instruction", ""),
             context=ctx,
         )
@@ -155,9 +200,18 @@ async def _run_task(task_id: str) -> None:
                 "stage": "DONE",
                 "progress": 1.0,
                 "result": None,
-                "error": {"code": "LLM_ERROR", "message": str(e)},
+                "error": {"code": "LLM_ERROR", "message": "Model request failed"},
                 "updated_at": _now(),
             }
+        )
+
+        logger.warning("task_id=%s error_type=%s", task_id, type(e).__name__)
+    finally:
+        logger.info(
+            "task_id=%s status=%s duration_ms=%d",
+            task_id,
+            task["status"],
+            (time.monotonic() - started) * 1000,
         )
 
 

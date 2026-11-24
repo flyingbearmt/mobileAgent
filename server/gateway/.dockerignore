@@ -1,0 +1,9 @@
+**
+!Dockerfile
+!requirements*.txt
+!main.py
+!skills/
+!skills/*.py
+!skillpacks/
+!skillpacks/builtin/
+!skillpacks/builtin/**

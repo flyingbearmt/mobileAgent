@@ -252,3 +252,46 @@ See:
 ## License
 
 See `LICENSE`.
+
+### Google Cloud model integration
+
+The gateway defaults to Ollama. To try Gemini through Vertex AI, install
+`server/gateway/requirements-vertex.txt` and set:
+
+- `MODEL_PROVIDER=vertex`
+- `GOOGLE_CLOUD_PROJECT` to a project with Vertex AI enabled
+- `GOOGLE_CLOUD_LOCATION` to an endpoint location supported by the model
+- `VERTEX_MODEL` to the selected Gemini model ID
+
+Use Application Default Credentials locally, or a dedicated service account
+when running in Google Cloud. The existing task and skill API shapes are
+used with both providers.
+
+Build the image from the repository root with
+`docker build -t mobileagent-gateway server/gateway`. Keep this prototype
+private. Public testing requires user authentication, per-user data isolation,
+durable task storage and a worker that can recover or retry after a restart.
+
+### Deploy the private gateway from GitHub Actions
+
+The **Deploy MobileAgent gateway** workflow is manually dispatched from GitHub
+Actions. It builds `server/gateway` and deploys `mobileagent-gateway-test` to
+Cloud Run in `us-east1` under project `wise-karma-237519`.
+
+Configure these variables on the `cloud-run-test` GitHub environment:
+
+| Variable | Value |
+| --- | --- |
+| `GCP_WIF_PROVIDER` | Full name of the Google Cloud GitHub OIDC provider |
+| `GCP_DEPLOYER_SERVICE_ACCOUNT` | Service account used for source deployment |
+| `GCP_RUNTIME_SERVICE_ACCOUNT` | Dedicated runtime service account with Vertex AI access |
+| `VERTEX_MODEL` | Gemini model ID available through the global Vertex AI endpoint |
+
+Restrict federation to this repository and the intended deployment branch or
+environment. Keep Cloud Run invocation restricted to authorized testers.
+The test service uses one maximum instance and CPU outside requests for
+the current in-memory task runner. A restart still discards its tasks.
+
+After deployment, use a Cloud Run invoker identity to call `/health`, then
+submit a sample calendar request to `/v1/tasks` and poll until successful.
+Verify that the decoded `result.text` contains the expected calendar action.
