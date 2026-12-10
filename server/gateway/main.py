@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 import skills
 from skills.pack_store import delete_custom_skillpack, upsert_custom_skillpack
-from skills.mobile_actions import validate_mobile_actions
+from skills.mobile_actions import PENDING_CALENDAR_PROMPT, supports_pending_calendar, validate_mobile_actions
 
 app = FastAPI(title="MobileAgent Gateway")
 logger = logging.getLogger("uvicorn.error")
@@ -178,6 +178,8 @@ async def _generate_structured(
     skill = skills.get_skill(skill_name or "general_v1")
 
     messages = skill.build_messages(instruction=instruction, context=context)
+    if skill.name == "mobile_actions_v1" and supports_pending_calendar(context.get("capabilities")):
+        messages[0]["content"] += PENDING_CALENDAR_PROMPT
     if provider == "ollama":
         content = await _ollama_generate(messages)
     elif provider == "vertex":
@@ -189,7 +191,7 @@ async def _generate_structured(
         parsed = json.loads(content)
         validated = _validate_structured(parsed)
         if skill.name == "mobile_actions_v1":
-            return validate_mobile_actions(validated, context.get("capabilities"))
+            return validate_mobile_actions(validated, context.get("capabilities"), context.get("timezone"), instruction)
         return validated
     except ValueError:
         if provider == "vertex" or skill.name == "mobile_actions_v1":
