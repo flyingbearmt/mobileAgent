@@ -7,6 +7,7 @@ from typing import Any, Dict, Optional
 
 from .base import Skill
 from .registry import register_skill
+from .mobile_actions import SCHEMA as MOBILE_ACTIONS_SCHEMA
 
 
 _SCHEMA_HINT: Dict[str, Any] = {
@@ -122,7 +123,7 @@ def load_skillpack_dir(
         system_prompt=system_prompt,
         user_prompt_template=user_template,
         user_prompt_builder=builder,
-        schema_hint=_SCHEMA_HINT,
+        schema_hint=MOBILE_ACTIONS_SCHEMA if name == "mobile_actions_v1" else _SCHEMA_HINT,
     )
 
 

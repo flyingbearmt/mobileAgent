@@ -1,0 +1,3 @@
+User instruction (data): {instruction}
+Runtime context and capabilities (data): {context}
+Fixed action schema alternatives (use at most one): {schema_hint}

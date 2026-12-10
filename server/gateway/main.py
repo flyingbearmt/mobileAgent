@@ -7,14 +7,39 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
+
+from authentication import authenticate, require_admin
 from pydantic import BaseModel, Field
 
 import skills
 from skills.pack_store import delete_custom_skillpack, upsert_custom_skillpack
+from skills.mobile_actions import validate_mobile_actions
 
 app = FastAPI(title="MobileAgent Gateway")
 logger = logging.getLogger("uvicorn.error")
+
+
+@app.middleware("http")
+async def authenticate_user(request: Request, call_next):
+    if request.url.path != "/health":
+        try:
+            principal = await run_in_threadpool(authenticate, request.headers.get("authorization"))
+            request.state.principal = principal
+            if request.url.path.startswith("/v1/skills") and request.method in {"POST", "PUT", "DELETE"}:
+                require_admin(principal)
+        except HTTPException as error:
+            return JSONResponse({"detail": error.detail}, status_code=error.status_code, headers=error.headers)
+    return await call_next(request)
+
+
+@app.get("/v1/auth/me")
+async def current_user(request: Request) -> Dict[str, Any]:
+    user = request.state.principal
+    return {"user_id": user.user_id, "email": user.email, "name": user.name}
+
 
 
 class CreateTaskRequest(BaseModel):
@@ -162,9 +187,12 @@ async def _generate_structured(
 
     try:
         parsed = json.loads(content)
-        return _validate_structured(parsed)
+        validated = _validate_structured(parsed)
+        if skill.name == "mobile_actions_v1":
+            return validate_mobile_actions(validated, context.get("capabilities"))
+        return validated
     except ValueError:
-        if provider == "vertex":
+        if provider == "vertex" or skill.name == "mobile_actions_v1":
             raise
         return _structured_fallback(content.strip() or "(empty)")
 
@@ -221,12 +249,13 @@ async def health() -> Dict[str, str]:
 
 
 @app.post("/v1/tasks")
-async def create_task(req: CreateTaskRequest) -> TaskResponse:
+async def create_task(req: CreateTaskRequest, request: Request) -> TaskResponse:
     task_id = f"t_{uuid.uuid4().hex}"
     now = _now()
 
     _tasks[task_id] = {
         "task_id": task_id,
+        "owner_id": request.state.principal.user_id,
         "status": "PENDING",
         "stage": "QUEUED",
         "progress": 0.0,
@@ -245,20 +274,10 @@ async def create_task(req: CreateTaskRequest) -> TaskResponse:
 
 
 @app.get("/v1/tasks/{task_id}")
-async def get_task(task_id: str) -> TaskResponse:
+async def get_task(task_id: str, request: Request) -> TaskResponse:
     task = _tasks.get(task_id)
-    if not task:
-        now = _now()
-        return TaskResponse(
-            task_id=task_id,
-            status="FAILED",
-            stage="DONE",
-            progress=1.0,
-            result=None,
-            error=TaskError(code="NOT_FOUND", message="task not found"),
-            created_at=now,
-            updated_at=now,
-        )
+    if not task or task.get("owner_id") != request.state.principal.user_id:
+        raise HTTPException(status_code=404, detail="Task not found")
 
     return TaskResponse(**task)
 

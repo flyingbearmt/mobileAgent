@@ -2,6 +2,7 @@
 !Dockerfile
 !requirements*.txt
 !main.py
+!authentication.py
 !skills/
 !skills/*.py
 !skillpacks/
